@@ -1,6 +1,7 @@
 """Tests for NodeExecutorFactory."""
 
 import json
+import threading
 
 import pytest
 from unittest.mock import Mock, patch, MagicMock
@@ -462,3 +463,21 @@ class TestNodeExecutorFactory:
 
         # Reset global config
         global_config.namespace = "test-default"
+
+    @patch("in_cluster_checks.core.executor_factory.oc")
+    def test_disconnect_all_when_threads_cannot_start(self, mock_oc, monkeypatch):
+        """Test that disconnect_all still disconnects every node when no new thread can be started."""
+
+        def never_start(thread):
+            raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr(threading.Thread, "start", never_start)
+        factory = NodeExecutorFactory()
+        mock_executor1 = Mock()
+        mock_executor2 = Mock()
+        factory._host_executors_dict = {"node1": mock_executor1, "node2": mock_executor2}
+
+        factory.disconnect_all()
+
+        mock_executor1.close_connection.assert_called_once()
+        mock_executor2.close_connection.assert_called_once()

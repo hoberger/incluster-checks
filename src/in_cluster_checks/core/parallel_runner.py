@@ -25,6 +25,56 @@ class ParallelRunner:
     """
 
     @staticmethod
+    def run_bounded(instances: List[Any], target_func: Callable, *args, **kwargs):
+        """
+        Run target_func for each instance in daemon threads, at most global_config.max_workers at a time.
+
+        Every call gets its own limit, so nested calls (a rule thread that runs data
+        collectors) never wait on each other. If a new thread cannot be started, the
+        current instance and all remaining ones run one by one in the calling thread.
+
+        Args:
+            instances: List of instances to process
+            target_func: Function to call for each instance
+            *args: Additional positional arguments to pass to target_func
+            **kwargs: Additional keyword arguments to pass to target_func
+        """
+        logger = logging.getLogger(__name__)
+        slots = threading.BoundedSemaphore(max(1, global_config.max_workers))
+        thread_list = []
+        run_in_current_thread = False
+
+        def run_and_release(instance):
+            try:
+                target_func(instance, *args, **kwargs)
+            finally:
+                slots.release()
+
+        for index, instance in enumerate(instances):
+            if not run_in_current_thread:
+                slots.acquire()
+                thread = threading.Thread(target=run_and_release, args=(instance,), daemon=True)
+                try:
+                    thread.start()
+                    thread_list.append(thread)
+                    continue
+                except RuntimeError as e:
+                    slots.release()
+                    run_in_current_thread = True
+                    logger.warning(
+                        f"Could not start a new thread ({e}); running the remaining "
+                        f"{len(instances) - index} item(s) one by one"
+                    )
+            try:
+                target_func(instance, *args, **kwargs)
+            except Exception:
+                logger.exception("Unhandled exception while running an item in the current thread")
+
+        # Wait for all threads to complete
+        for thread in thread_list:
+            thread.join()
+
+    @staticmethod
     def run_in_parallel(instances: List[Any], target_func: Callable, *args, **kwargs):
         """
         Run target function in parallel for each instance using threading.
@@ -41,22 +91,7 @@ class ParallelRunner:
             logger.debug("No instances to run")
             return
 
-        thread_list = []
-
-        # Create a thread for each instance
-        for instance in instances:
-            if kwargs:
-                thread = threading.Thread(target=target_func, args=(instance,) + args, kwargs=kwargs)
-            else:
-                thread = threading.Thread(target=target_func, args=(instance,) + args)
-
-            thread.daemon = True
-            thread_list.append(thread)
-            thread.start()
-
-        # Wait for all threads to complete
-        for thread in thread_list:
-            thread.join()
+        ParallelRunner.run_bounded(instances, target_func, *args, **kwargs)
 
         logger.debug(f"Completed parallel execution of {len(instances)} instances")
 
@@ -166,21 +201,7 @@ class ParallelRunner:
             *args: Additional positional arguments
             **kwargs: Additional keyword arguments
         """
-        thread_list = []
-
-        for operator_instance in operator_list:
-            if kwargs:
-                thread = threading.Thread(target=target, args=(operator_instance,) + args, kwargs=kwargs)
-            else:
-                thread = threading.Thread(target=target, args=(operator_instance,) + args)
-
-            thread.daemon = True
-            thread_list.append(thread)
-            thread.start()
-
-        # Wait for all threads to complete
-        for thread in thread_list:
-            thread.join()
+        ParallelRunner.run_bounded(operator_list, target, *args, **kwargs)
 
     @staticmethod
     def format_exception_for_json(e: Exception, full_trace: str) -> str:

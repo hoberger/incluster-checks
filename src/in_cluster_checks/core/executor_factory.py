@@ -7,7 +7,7 @@ Provides centralized creation and management of NodeExecutor instances.
 
 import json
 import logging
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
 from typing import Dict, List
 
 try:
@@ -17,6 +17,7 @@ except ImportError:
 
 from in_cluster_checks import global_config
 from in_cluster_checks.core.executor import NodeExecutor
+from in_cluster_checks.core.parallel_runner import ParallelRunner
 from in_cluster_checks.utils.enums import Objectives
 from in_cluster_checks.utils.parsing_utils import get_node_role_labels
 
@@ -308,20 +309,19 @@ class NodeExecutorFactory:
         """
         self.logger.info(f"{action_name}: {len(self._host_executors_dict)} nodes in parallel...")
 
-        with ThreadPoolExecutor(max_workers=global_config.max_workers) as pool:
-            futures = {
-                pool.submit(action, node_name, node_executor): node_name
-                for node_name, node_executor in self._host_executors_dict.items()
-            }
+        results = []
+        results_lock = threading.Lock()
 
-            successful = 0
-            failed = 0
-            for future in as_completed(futures):
-                success = future.result()
-                if success:
-                    successful += 1
-                else:
-                    failed += 1
+        def run_action(item):
+            node_name, node_executor = item
+            success = action(node_name, node_executor)
+            with results_lock:
+                results.append(bool(success))
+
+        ParallelRunner.run_bounded(list(self._host_executors_dict.items()), run_action)
+
+        successful = results.count(True)
+        failed = len(self._host_executors_dict) - successful
 
         self.logger.info(f"{action_name} complete: {successful} successful, {failed} failed")
 

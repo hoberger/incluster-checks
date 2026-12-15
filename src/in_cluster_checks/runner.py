@@ -227,8 +227,16 @@ class InClusterCheckRunner:
 
         finally:
             # 11. Cleanup: disconnect from all nodes, then delete namespace if we created it
+            # Errors here are logged, not raised: a cleanup error must not replace the
+            # original error, and the namespace must be deleted even if disconnect fails.
             if self.factory:
-                self.factory.disconnect_all()
-                self.factory.delete_namespace()
+                try:
+                    self.factory.disconnect_all()
+                except Exception as e:
+                    self.logger.warning(f"Failed to disconnect from all nodes: {e}")
+                try:
+                    self.factory.delete_namespace()
+                except Exception as e:
+                    self.logger.warning(f"Failed to delete namespace: {e}")
 
             self.logger.info("Direct in-cluster rule checks completed")

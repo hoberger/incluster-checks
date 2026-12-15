@@ -122,3 +122,42 @@ class TestInClusterCheckRunner:
                     runner.run(output_path=output_path)
 
                     mock_json.assert_called_once()
+
+    @patch('in_cluster_checks.runner.NodeExecutorFactory')
+    def test_run_deletes_namespace_when_disconnect_fails(self, mock_executor_factory):
+        """Test that the namespace is still deleted when disconnect_all raises."""
+        mock_factory_instance = Mock()
+        mock_factory_instance.build_host_executors.return_value = []
+        mock_factory_instance.disconnect_all.side_effect = RuntimeError("can't start new thread")
+        mock_executor_factory.return_value = mock_factory_instance
+
+        runner = InClusterCheckRunner()
+        output_path = Path("/tmp/test-results.json")
+
+        with patch.object(runner, 'discover_domains', return_value={}):
+            with patch('in_cluster_checks.runner.StructedPrinter.format_results', return_value=[]):
+                with patch('in_cluster_checks.runner.StructedPrinter.print_to_json'):
+                    result = runner.run(output_path=output_path)
+
+        assert result == str(output_path)
+        mock_factory_instance.delete_namespace.assert_called_once()
+
+    @patch('in_cluster_checks.runner.NodeExecutorFactory')
+    def test_run_keeps_original_error_when_cleanup_fails(self, mock_executor_factory):
+        """Test that a cleanup error does not replace the error from the domains."""
+        mock_factory_instance = Mock()
+        mock_factory_instance.build_host_executors.return_value = []
+        mock_factory_instance.disconnect_all.side_effect = RuntimeError("cleanup failed")
+        mock_executor_factory.return_value = mock_factory_instance
+
+        failing_domain = Mock()
+        failing_domain.return_value.verify.side_effect = RuntimeError("can't start new thread")
+
+        runner = InClusterCheckRunner()
+
+        with patch.object(runner, 'discover_domains', return_value={"etcd": failing_domain}):
+            with patch.object(runner, 'build_component_map', return_value={}):
+                with pytest.raises(RuntimeError, match="can't start new thread"):
+                    runner.run(output_path=Path("/tmp/test-results.json"))
+
+        mock_factory_instance.delete_namespace.assert_called_once()
