@@ -187,10 +187,13 @@ class NodeExecutor:
                 # Create the pod
                 oc.create(json.dumps(json_pod))
 
+            # Keep the pod name as soon as the pod exists, so close_connection() can delete it
+            # even if the wait below is interrupted (e.g. Ctrl+C)
+            self._pod_id = pod_id
+
             # Wait for pod to be ready
             time.sleep(5)  # Increased from 2 to 5 seconds to ensure pod is ready
 
-            self._pod_id = pod_id
             self.logger.debug(f"Created debug pod {pod_id} for node {self.node_name}")
 
         except Exception as e:

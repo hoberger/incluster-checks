@@ -17,6 +17,7 @@ from in_cluster_checks.core.domain import RuleDomain
 from in_cluster_checks.core.executor import NodeExecutor
 from in_cluster_checks.core.executor_factory import NodeExecutorFactory
 from in_cluster_checks.core.printer import StructedPrinter
+from in_cluster_checks.core.process_limits import limit_go_threads, workers_for_pid_limit
 from in_cluster_checks.utils.enums import Status
 
 
@@ -170,18 +171,40 @@ class InClusterCheckRunner:
         """
         Run complete in-cluster check workflow.
 
+        While the run is in progress, GOMAXPROCS is set in os.environ (unless already set), so
+        the oc processes start fewer threads, and the number of parallel workers is lowered if
+        the cgroup PID limit is too low for global_config.max_workers. Both are restored when
+        the run ends.
+
         Args:
             output_path: Full path where output will be saved
 
         Returns:
             Path to generated output file
+
+        Raises:
+            RuntimeError: If the PID limit is too low for even one worker (checked after reading
+                the nodes, before any cluster change).
         """
+        configured_max_workers = global_config.max_workers
+        try:
+            with limit_go_threads():
+                return self._run_checks(output_path)
+        finally:
+            global_config.max_workers = configured_max_workers
+
+    def _run_checks(self, output_path: Path) -> str:
+        """Build executors, run all domains, write the output and clean up."""
         self.logger.info("Starting direct in-cluster rule checks")
 
         # 1. Build node executors
         self.factory = NodeExecutorFactory()
         self.node_executors = self.factory.build_host_executors()
         self.logger.info(f"Built {len(self.node_executors)} node executor(s)")
+        # Fit the parallel workers in the PID limit before any cluster change. A parallel call has at
+        # most one item per node, plus one if it also includes the orchestrator.
+        needed_workers = min(global_config.max_workers, len(self.node_executors) + 1)
+        global_config.max_workers = workers_for_pid_limit(needed_workers)
 
         # 2. Ensure namespace exists (creates if needed, only for default namespace)
         self.factory.ensure_namespace()
@@ -207,9 +230,6 @@ class InClusterCheckRunner:
                 domain_result = domain.verify(self.node_executors)
                 results.append(domain_result)
 
-            # Clear data collector cache after all domains complete
-            DataCollectorRunner.clear_data_collector_cache()
-
             # 8. Aggregate and format results
             reports = StructedPrinter.format_results(results, rule_component_map)
 
@@ -227,8 +247,18 @@ class InClusterCheckRunner:
 
         finally:
             # 11. Cleanup: disconnect from all nodes, then delete namespace if we created it
+            # Errors here are logged, not raised: a cleanup error must not replace the
+            # original error, and the namespace must be deleted even if disconnect fails.
+            # Clear the data collector cache on every exit, so a later run never reuses it.
+            DataCollectorRunner.clear_data_collector_cache()
             if self.factory:
-                self.factory.disconnect_all()
-                self.factory.delete_namespace()
+                try:
+                    self.factory.disconnect_all()
+                except Exception as e:
+                    self.logger.warning(f"Failed to disconnect from all nodes: {e}")
+                try:
+                    self.factory.delete_namespace()
+                except Exception as e:
+                    self.logger.warning(f"Failed to delete namespace: {e}")
 
             self.logger.info("Direct in-cluster rule checks completed")

@@ -115,6 +115,25 @@ class TestNodeExecutor:
         assert "test-node-debug-" in executor2._pod_id
 
     @patch('in_cluster_checks.core.executor.oc')
+    @patch('in_cluster_checks.core.executor.time')
+    def test_pod_name_kept_when_wait_after_create_is_interrupted(self, mock_time, mock_oc):
+        """Ctrl+C during the wait after the pod is created must leave its name set, so cleanup can delete it."""
+        mock_result = Mock()
+        mock_result.out.return_value = json.dumps({"metadata": {"name": "temp", "namespace": "default"}, "spec": {}})
+        mock_oc.invoke.return_value = mock_result
+        mock_time.sleep.side_effect = KeyboardInterrupt
+
+        executor = NodeExecutor("test-node", "192.168.1.10")
+
+        with pytest.raises(KeyboardInterrupt):
+            executor.connect()
+
+        mock_oc.create.assert_called_once()
+        assert executor._pod_id is not None
+        assert "test-node-debug-" in executor._pod_id
+        assert executor.is_connected is False
+
+    @patch('in_cluster_checks.core.executor.oc')
     def test_execute_cmd_success(self, mock_oc):
         """Test successful command execution."""
         # Setup connected executor
